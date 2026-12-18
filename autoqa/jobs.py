@@ -206,8 +206,11 @@ def execute(job_id):
                         wrote.append(artifact.key)
                         output.result.artifacts[name] = artifact.id
                     finish(job, "completed", output.result)
-    except Exception:
-        log.exception("Execution failed for %s", job_id)
+    except Exception as error:
+        if isinstance(error, planner.PlanningError):
+            log.warning("Planning failed for %s: %s", job_id, error)
+        else:
+            log.exception("Execution failed for %s", job_id)
         for key in wrote:
             try:
                 evidence.delete(key)
@@ -219,6 +222,8 @@ def execute(job_id):
                 detail = (
                     "计划生成失败，请检查模型配置或手动编辑" if job.queue == "planner" else "执行器异常"
                 )
+                if isinstance(error, planner.PlanningError):
+                    detail = str(error)
                 finish(job, "error", JobResult(outcome="blocked", detail=detail))
     finally:
         if inline:

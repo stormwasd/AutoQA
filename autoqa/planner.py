@@ -17,6 +17,10 @@ INSTRUCTIONS = """
 """
 
 
+class PlanningError(Exception):
+    """A planning failure safe to show in the workspace."""
+
+
 def planner_input(release: ReleaseInput, target: Target, spec: dict | None) -> dict:
     data = release.model_dump(exclude={"openapi_artifact_id", "target"})
     data["references"] = [
@@ -40,19 +44,33 @@ def generate(release: ReleaseInput, target: Target, spec: dict | None, connectio
     base_url, name, key = connection
     payload = planner_input(release, target, spec)
     schema = json.dumps(PlanDraft.model_json_schema(), ensure_ascii=False)
-    with httpx.Client(timeout=65, trust_env=False) as client:
-        reply = client.post(
-            f"{base_url.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {key}"} if key else {},
-            json={
-                "model": name,
-                "response_format": {"type": "json_object"},
-                "messages": [
-                    {"role": "system", "content": f"{INSTRUCTIONS}\nJSON Schema:\n{schema}"},
-                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-                ],
-            },
-        )
-        reply.raise_for_status()
-    content = reply.json()["choices"][0]["message"]["content"]
-    return PlanDraft.model_validate_json(content)
+    try:
+        with httpx.Client(timeout=httpx.Timeout(15, read=150), trust_env=False) as client:
+            reply = client.post(
+                f"{base_url.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {key}"} if key else {},
+                json={
+                    "model": name,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": f"{INSTRUCTIONS}\nJSON Schema:\n{schema}"},
+                        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                    ],
+                },
+            )
+            reply.raise_for_status()
+    except httpx.ReadTimeout:
+        raise PlanningError("等待模型响应超时（150 秒）。可重试或选用响应更快的模型。") from None
+    except httpx.HTTPStatusError as error:
+        code = error.response.status_code
+        raise PlanningError(f"模型接口返回 HTTP {code}。请核对接口地址、模型名称和访问权限。") from None
+    except httpx.RequestError:
+        raise PlanningError("无法连接模型接口，请检查地址和 Worker 的网络。") from None
+
+    if "text/html" in reply.headers.get("content-type", "").lower():
+        raise PlanningError("模型接口返回了网页。请检查接口地址是否包含供应商要求的路径，例如 /v1。")
+    try:
+        content = reply.json()["choices"][0]["message"]["content"]
+        return PlanDraft.model_validate_json(content)
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise PlanningError("模型响应无法解析为测试计划，请检查接口兼容性或重试。") from None
