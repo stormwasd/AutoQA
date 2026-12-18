@@ -63,7 +63,7 @@ services:
       redis: {condition: service_healthy}
   web:
     build: ./web
-    ports: ["127.0.0.1:8088:80"]
+    ports: ["127.0.0.1:${AUTOQA_WEB_PORT:-8088}:80"]
     depends_on:
       api: {condition: service_healthy}
 

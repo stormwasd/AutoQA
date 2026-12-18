@@ -20,7 +20,7 @@ docker compose up -d --build
 docker compose exec api python -m autoqa.cli user-add qa
 ```
 
-首次打开 [AutoQA](http://localhost:8088) 时用创建的账号登录。可重复创建成员账号。首版默认每个账号在同一个团队空间内共享提测、计划和证据。
+首次打开 [AutoQA](http://localhost:8088) 时用创建的账号登录。若 8088 已被占用，可在 `.env` 中设置 `AUTOQA_WEB_PORT`。可重复创建成员账号。首版默认每个账号在同一个团队空间内共享提测、计划和证据。
 
 - Agent 使用 OpenAI 兼容的 `/chat/completions`，设置 `AUTOQA_MODEL_BASE_URL`（包含 `/v1` 时需保留）、`AUTOQA_MODEL_NAME` 和 `AUTOQA_MODEL_API_KEY`。变更说明、验收条件、已有用例、原型名称和 API 操作摘要会发给此端点。未配置模型时可以手工建计划。
 - 测试账号或令牌通过 `AUTOQA_TEST_SECRETS` 按名称配置，并用环境的 `secret_names` 绑定。用例只填凭据名称。Web 用例使用凭据时省略截图和 trace；原型比对请使用无需输入凭据的测试数据与页面。
