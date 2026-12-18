@@ -1,0 +1,73 @@
+
+x-app: &app
+  image: hm-autoqa-backend
+  pull_policy: never
+  env_file: .env
+  environment:
+    AUTOQA_DATABASE_URL: postgresql+psycopg://autoqa@db/autoqa
+    PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    AUTOQA_BROKER_URL: redis://redis:6379/0
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  volumes: [evidence:/app/data]
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: autoqa
+      POSTGRES_DB: autoqa
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U autoqa -d autoqa"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  api:
+    <<: *app
+    build: .
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn autoqa.api:app --host 0.0.0.0"]
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  workers:
+    <<: *app
+    command: ["celery", "-A", "autoqa.jobs:celery", "worker", "-Q", "planner,api,browser", "-c", "3", "-n", "tests@%h"]
+    depends_on:
+      api: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  performance:
+    <<: *app
+    command: ["celery", "-A", "autoqa.jobs:celery", "worker", "-Q", "load", "-c", "1", "-n", "load@%h"]
+    depends_on:
+      api: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  dispatcher:
+    <<: *app
+    command: ["celery", "-A", "autoqa.jobs:celery", "worker", "-B", "-s", "/tmp/autoqa-beat", "-Q", "dispatch", "-c", "1", "-n", "dispatch@%h"]
+    depends_on:
+      api: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  web:
+    build: ./web
+    ports: ["127.0.0.1:8088:80"]
+    depends_on:
+      api: {condition: service_healthy}
+
+volumes:
+  postgres:
+  redis:
+  evidence:
