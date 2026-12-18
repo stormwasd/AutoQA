@@ -7,8 +7,9 @@ from sqlalchemy import func, select
 
 from . import evidence, planner, runners
 from .db import Artifact, Job, Plan, Release, Run, engine, now, transaction
+from .runtime_config import model_for, model_key_for, secret_values, state, targets_for
 from .schemas import Case, JobResult, ReleaseInput
-from .settings import settings
+from .settings import Target, settings
 
 log = logging.getLogger(__name__)
 celery = Celery("autoqa", broker=settings().broker_url)
@@ -111,24 +112,41 @@ def reserve(connection, job):
 def gather(job, db):
     release = db.get(Release, job.release_id)
     data = ReleaseInput.model_validate(release.data)
-    target = settings().targets[data.target]
+    config = state(db)
+    target = targets_for(config).get(data.target)
+    if not target or (
+        "target" in job.payload and target != Target.model_validate(job.payload["target"])
+    ):
+        detail = "测试环境已变更或停用，请核对后重新提交"
+        if job.queue == "planner":
+            raise ValueError(detail)
+        return runners.Execution(JobResult(outcome="blocked", detail=detail))
     spec = (
         evidence.load_spec(evidence.read(db.get(Artifact, data.openapi_artifact_id).key))
         if data.openapi_artifact_id
         else None
     )
     if job.queue == "planner":
-        return planner.generate(data, target, spec)
+        model = model_for(config)
+        return planner.generate(
+            data, target, spec, (model["base_url"], model["name"], model_key_for(config))
+        )
     case = Case.model_validate(job.payload["case"])
+    names = {step.secret for step in case.steps} | {request.bearer_secret for request in case.requests}
+    if case.load:
+        names.add(case.load.bearer_secret)
+    secrets = secret_values(config, (names - {None}) & target.secret_names)
     if case.kind == "api":
-        return runners.api_test(case, target, spec)
+        return runners.api_test(case, target, spec, secrets)
     if case.kind == "load":
-        return runners.performance_test(case, target)
+        if not target.performance_enabled:
+            return runners.Execution(JobResult(outcome="blocked", detail="测试环境已关闭性能测试"))
+        return runners.performance_test(case, target, secrets)
     reference = next((ref for ref in data.references if ref.name == case.reference), None)
     if case.kind == "visual":
         baseline = evidence.read(db.get(Artifact, reference.artifact_id).key)
-        return runners.browser_test(case, target, reference, baseline)
-    return runners.browser_test(case, target, None, None)
+        return runners.browser_test(case, target, reference, baseline, secrets)
+    return runners.browser_test(case, target, None, None, secrets)
 
 
 @celery.task(name="autoqa.execute")

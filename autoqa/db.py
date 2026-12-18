@@ -12,6 +12,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     create_engine,
+    false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -35,6 +36,14 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     username: Mapped[str] = mapped_column(String(80), unique=True)
     password_hash: Mapped[str] = mapped_column(Text)
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
+
+class RuntimeConfig(Base):
+    __tablename__ = "runtime_config"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    revision: Mapped[int] = mapped_column(default=0)
+    payload: Mapped[dict | None] = mapped_column(JSON)
 
 
 class LoginSession(Base):

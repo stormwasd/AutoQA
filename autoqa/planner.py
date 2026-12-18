@@ -33,16 +33,19 @@ def planner_input(release: ReleaseInput, target: Target, spec: dict | None) -> d
     return data
 
 
-def generate(release: ReleaseInput, target: Target, spec: dict | None) -> PlanDraft:
-    cfg = settings()
+def generate(release: ReleaseInput, target: Target, spec: dict | None, connection=None) -> PlanDraft:
+    if connection is None:
+        cfg = settings()
+        connection = (cfg.model_base_url, cfg.model_name, cfg.model_api_key.get_secret_value())
+    base_url, name, key = connection
     payload = planner_input(release, target, spec)
     schema = json.dumps(PlanDraft.model_json_schema(), ensure_ascii=False)
     with httpx.Client(timeout=65, trust_env=False) as client:
         reply = client.post(
-            f"{cfg.model_base_url.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {cfg.model_api_key.get_secret_value()}"},
+            f"{base_url.rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {key}"} if key else {},
             json={
-                "model": cfg.model_name,
+                "model": name,
                 "response_format": {"type": "json_object"},
                 "messages": [
                     {"role": "system", "content": f"{INSTRUCTIONS}\nJSON Schema:\n{schema}"},

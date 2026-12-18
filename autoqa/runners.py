@@ -19,7 +19,7 @@ from requests import Request
 from requests import Response as RequestsResponse
 
 from .schemas import Case, JobResult, Reference, RequestSpec
-from .settings import Target, origin, settings
+from .settings import Target, origin
 
 
 @dataclass
@@ -32,14 +32,14 @@ def target_url(target: Target, path: str) -> str:
     return origin(target.base_url) + path
 
 
-def secret_value(target: Target, name: str) -> str:
-    if name not in target.secret_names or name not in settings().test_secrets:
+def secret_value(secrets: dict[str, str], name: str) -> str:
+    if name not in secrets:
         raise ValueError("此测试环境缺少用例所需的凭据")
-    return settings().test_secrets[name].get_secret_value()
+    return secrets[name]
 
 
-def headers(target, secret):
-    return {"Authorization": "Bearer " + secret_value(target, secret)} if secret else {}
+def headers(secrets, secret):
+    return {"Authorization": "Bearer " + secret_value(secrets, secret)} if secret else {}
 
 
 def routed_url(url: str, allowed: set[str]) -> bool:
@@ -49,7 +49,13 @@ def routed_url(url: str, allowed: set[str]) -> bool:
         return False
 
 
-def browser_test(case: Case, target: Target, reference: Reference | None, baseline: bytes | None):
+def browser_test(
+    case: Case,
+    target: Target,
+    reference: Reference | None,
+    baseline: bytes | None,
+    secrets: dict[str, str] | None = None,
+):
     files = {}
     uses_secret = any(step.secret for step in case.steps)
     with TemporaryDirectory() as temp, sync_playwright() as playwright:
@@ -86,7 +92,9 @@ def browser_test(case: Case, target: Target, reference: Reference | None, baseli
                     if step.action == "click":
                         locator.click()
                     elif step.action == "fill":
-                        locator.fill(secret_value(target, step.secret) if step.secret else step.value)
+                        locator.fill(
+                            secret_value(secrets or {}, step.secret) if step.secret else step.value
+                        )
                     elif step.action == "visible":
                         expect(locator).to_be_visible(timeout=3000)
                     else:
@@ -188,7 +196,7 @@ def validate_contract(spec: OpenAPI, request: RequestSpec, response: httpx.Respo
     )
 
 
-def api_test(case: Case, target: Target, document: dict | None):
+def api_test(case: Case, target: Target, document: dict | None, secrets: dict[str, str] | None = None):
     spec = OpenAPI.from_dict(document) if document else None
     observations = []
     result = JobResult(
@@ -200,7 +208,7 @@ def api_test(case: Case, target: Target, document: dict | None):
                 response = client.request(
                     request.method,
                     target_url(target, request.path),
-                    headers=headers(target, request.bearer_secret),
+                    headers=headers(secrets or {}, request.bearer_secret),
                     json=request.body,
                 )
             except (httpx.HTTPError, ValueError):
@@ -253,7 +261,7 @@ def api_test(case: Case, target: Target, document: dict | None):
     return Execution(result, files)
 
 
-def performance_test(case: Case, target: Target):
+def performance_test(case: Case, target: Target, secrets: dict[str, str] | None = None):
     spec = case.load
     cfg = {
         "base_url": origin(target.base_url),
@@ -261,7 +269,7 @@ def performance_test(case: Case, target: Target):
         "users": spec.users,
         "seconds": spec.seconds,
         "expected_status": spec.expected_status,
-        "headers": headers(target, spec.bearer_secret),
+        "headers": headers(secrets or {}, spec.bearer_secret),
     }
     with TemporaryDirectory() as directory:
         target_file = Path(directory) / "result.json"

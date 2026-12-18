@@ -23,6 +23,9 @@ a { color: #126b59; }
 .sidebar .brand { margin-left: 7px; }
 .mark { display: grid; place-items: center; width: 33px; height: 33px; border-radius: 10px; background: #b0ebd5; color: #153e34; }
 .sidebar-nav { margin-top: 41px; }
+.sidebar-nav { display: flex; flex-direction: column; gap: 6px; }
+.sidebar-nav .ant-btn:not([aria-current="page"]) { background: transparent; }
+.mobile-settings.ant-btn { display: none; }
 .sidebar-nav .ant-btn { display: flex; justify-content: flex-start; color: #dcf6ec; background: #284341; font-weight: 600; height: 39px; }
 .sidebar-nav .ant-btn:hover { color: white !important; background: #30534f !important; }
 .account { margin-top: auto; display: grid; grid-template-columns: 29px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding-top: 32px; overflow-wrap: anywhere; }
@@ -77,6 +80,7 @@ a { color: #126b59; }
 }
 @media (max-width: 480px) {
   .sidebar-nav { display: none; }
+  .mobile-settings.ant-btn { display: inline-flex; }
   .overview-heading { padding: 22px; }
   .overview-accent { opacity: .5; right: 8px; }
   .surface { padding: 14px; }

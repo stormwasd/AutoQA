@@ -56,4 +56,4 @@ def current_user(autoqa_session: str | None = Cookie(default=None)) -> User:
 
 
 def authenticated(user: User = Depends(current_user)) -> dict:
-    return {"id": user.id, "username": user.username}
+    return {"id": user.id, "username": user.username, "is_admin": user.is_admin}

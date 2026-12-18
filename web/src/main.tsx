@@ -2,16 +2,17 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { Alert, App as AntApp, Button, ConfigProvider, Empty, Form, Input, Spin, Tag } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { ArrowDownRight, ArrowUpRight, FlaskConical, Layers3, LogOut, Plus } from 'lucide-react'
+import { ArrowDownRight, ArrowUpRight, FlaskConical, Layers3, LogOut, Plus, Settings } from 'lucide-react'
 import { StrictMode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, date, type Release, type Target } from './api'
 import { CreateRelease } from './release-form'
+import { SettingsPage } from './settings-page'
 import { ReleaseWorkspace } from './workspace'
 import './style.css'
 
 const cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 1000 } } })
-type Account = { username: string }
+type Account = { username: string; is_admin: boolean }
 
 function Brand() {
   return <div className="brand"><span className="mark"><FlaskConical size={19} /></span><span>AutoQA</span></div>
@@ -79,6 +80,7 @@ function Dashboard({ account }: { account: Account }) {
   const [creating, setCreating] = useState(false)
   const { message } = AntApp.useApp()
   const targets = useQuery({ queryKey: ['targets'], queryFn: () => api<Target[]>('/targets') })
+  const showSettings = selected === 'settings' && account.is_admin
   function open(id: string) {
     setSelected(id)
     history.replaceState(null, '', id ? '#' + id : location.pathname)
@@ -87,7 +89,10 @@ function Dashboard({ account }: { account: Account }) {
     <aside className="sidebar">
       <Brand />
       <div className="sidebar-nav"><Button block type="text" icon={<Layers3 size={17} />}
-        onClick={() => open('')}>版本提测</Button></div>
+        aria-current={showSettings ? undefined : 'page'} onClick={() => open('')}>版本提测</Button>
+        {account.is_admin && <Button block type="text" icon={<Settings size={17} />}
+          aria-current={showSettings ? 'page' : undefined} onClick={() => open('settings')}>系统设置</Button>}
+      </div>
       <div className="account"><span className="avatar">{account.username.charAt(0).toUpperCase()}</span>
         <span>{account.username}</span><Button aria-label="退出登录" type="text" icon={<LogOut size={16} />}
           onClick={async () => {
@@ -96,12 +101,17 @@ function Dashboard({ account }: { account: Account }) {
           }} /></div>
     </aside>
     <main className="workspace">
-      <header className="topbar"><span>工作台 <span className="dim">/</span> 版本提测</span>
-        <Button type="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>新建提测</Button>
+      <header className="topbar"><span>工作台 <span className="dim">/</span> {showSettings ? '系统设置' : '版本提测'}</span>
+        {showSettings ? <Button onClick={() => open('')}>返回提测</Button> :
+          <div className="actions">
+            {account.is_admin && <Button className="mobile-settings" aria-label="系统设置"
+              icon={<Settings size={16} />} onClick={() => open('settings')} />}
+            <Button type="primary" icon={<Plus size={16} />} onClick={() => setCreating(true)}>新建提测</Button>
+          </div>}
       </header>
       <div className="workspace-body">
         {targets.isError && <Alert type="error" message={targets.error.message} />}
-        {selected ? <ReleaseWorkspace key={selected} id={selected} open={open} targets={targets.data || []} /> :
+        {showSettings ? <SettingsPage /> : selected && selected !== 'settings' ? <ReleaseWorkspace key={selected} id={selected} open={open} targets={targets.data || []} /> :
           <Overview targets={targets.data || []} open={open} />}
       </div>
     </main>

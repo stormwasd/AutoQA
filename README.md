@@ -23,6 +23,9 @@ docker compose exec api python -m autoqa.cli user-add qa
 首次打开 [AutoQA](http://localhost:8088) 时用创建的账号登录。若 8088 已被占用，可在 `.env` 中设置 `AUTOQA_WEB_PORT`。可重复创建成员账号。首版默认每个账号在同一个团队空间内共享提测、计划和证据。
 
 - Agent 使用 OpenAI 兼容的 `/chat/completions`，设置 `AUTOQA_MODEL_BASE_URL`（包含 `/v1` 时需保留）、`AUTOQA_MODEL_NAME` 和 `AUTOQA_MODEL_API_KEY`。变更说明、验收条件、已有用例、原型名称和 API 操作摘要会发给此端点。未配置模型时可以手工建计划。
+- 管理员登录后可在「系统设置」维护测试环境、Agent 模型和测试凭据。页面首次载入部署中的配置。首次保存后，测试环境和模型地址、名称以页面配置为准。
+- 在部署端设置 `AUTOQA_CONFIG_KEY` 后，页面可写入并加密保存凭据。用 `uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` 生成密钥。请和数据库分别保管，并在恢复数据库时使用同一密钥。
+- 新实例首个 CLI 账号自动成为管理员。升级时若原库只有一个账号，会为该账号启用管理员权限。也可运行 `docker compose exec api python -m autoqa.cli user-promote qa` 指定实际用户名。
 - 测试账号或令牌通过 `AUTOQA_TEST_SECRETS` 按名称配置，并用环境的 `secret_names` 绑定。用例只填凭据名称。Web 用例使用凭据时省略截图和 trace；原型比对请使用无需输入凭据的测试数据与页面。
 - 默认用共享卷保存证据。可设置 `AUTOQA_S3_BUCKET`、`AUTOQA_S3_ENDPOINT_URL` 和 Boto3 兼容的 AWS 凭据。证据需要账号访问。
 - Compose 默认监听本机。如需多人从其他电脑访问，可通过 HTTPS 反向代理接入，启用 `AUTOQA_SESSION_SECURE=true`。

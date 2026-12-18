@@ -15,6 +15,8 @@ from . import evidence
 from .auth import COOKIE, authenticated, current_user, sign_in, token_hash
 from .db import Artifact, Defect, Job, LoginSession, Plan, Release, Run, User, now, transaction, uid
 from .jobs import TERMINAL, dispatch, finish
+from .runtime_config import model_for, state, targets_for
+from .runtime_config import router as settings_router
 from .schemas import (
     Case,
     Credentials,
@@ -51,6 +53,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="AutoQA", lifespan=lifespan)
+app.include_router(settings_router)
 
 
 def require(db, model, key, lock=False):
@@ -168,6 +171,8 @@ def me(info: dict = Depends(authenticated)):
 
 @app.get("/api/targets")
 def targets(_: User = Depends(current_user)):
+    with transaction() as db:
+        configured = targets_for(state(db))
     return [
         {
             "id": key,
@@ -175,7 +180,7 @@ def targets(_: User = Depends(current_user)):
             "url": target.base_url,
             "performance_enabled": target.performance_enabled,
         }
-        for key, target in settings().targets.items()
+        for key, target in configured.items()
     ]
 
 
@@ -226,11 +231,11 @@ def releases(_: User = Depends(current_user)):
 
 @app.post("/api/releases", status_code=201)
 def create_release(data: ReleaseInput, user: User = Depends(current_user)):
-    if data.target not in settings().targets:
-        raise HTTPException(422, "请选择已配置的测试环境")
     if len({ref.name for ref in data.references}) != len(data.references):
         raise HTTPException(422, "原型名称须唯一")
     with transaction() as db:
+        if data.target not in targets_for(state(db)):
+            raise HTTPException(422, "请选择已配置的测试环境")
         release = Release(
             id=uid(),
             title=data.title,
@@ -276,8 +281,8 @@ def get_release(release_id: str, _: User = Depends(current_user)):
         }
 
 
-def ensure_plan(data, release):
-    target = settings().targets.get(release.target)
+def ensure_plan(db, data, release):
+    target = targets_for(state(db)).get(release.target)
     if not target:
         raise HTTPException(422, "测试环境已停用")
     references = {ref["name"] for ref in release.data["references"]}
@@ -304,7 +309,7 @@ def ensure_plan(data, release):
 def save_plan(release_id: str, data: PlanDraft, user: User = Depends(current_user)):
     with transaction() as db:
         release = require(db, Release, release_id)
-        ensure_plan(data, release)
+        ensure_plan(db, data, release)
         plan = Plan(release_id=release_id, author=user.id, draft=data.model_dump(mode="json"))
         db.add(plan)
         db.flush()
@@ -332,8 +337,6 @@ def duplicate(db, user, key, signature):
 def generate_plan(
     release_id: str, idempotency_key: str | None = Header(None), user: User = Depends(current_user)
 ):
-    if not settings().model_base_url or not settings().model_name:
-        raise HTTPException(503, "尚未配置模型，可先手动保存测试计划")
     key = idempotency(idempotency_key)
     signature = fingerprint([release_id, "generate"])
     try:
@@ -342,6 +345,9 @@ def generate_plan(
             existing = duplicate(db, user, key, signature)
             if existing:
                 return as_job(existing)
+            model = model_for(state(db))
+            if not model["base_url"] or not model["name"]:
+                raise HTTPException(503, "请在系统设置配置模型，或先手动保存测试计划")
             job = Job(
                 release_id=release_id,
                 requested_by=user.id,
@@ -367,7 +373,7 @@ def approve(release_id: str, data: Review, user: User = Depends(current_user)):
         draft = PlanDraft.model_validate(plan.draft)
         if not draft.cases:
             raise HTTPException(422, "计划至少需要一个测试用例")
-        ensure_plan(draft, require(db, Release, release_id))
+        ensure_plan(db, draft, require(db, Release, release_id))
         if not plan.reviewed_at:
             plan.reviewed_at = now()
             plan.reviewer = user.id
@@ -396,7 +402,9 @@ def enqueue_run(db, release, plan, cases, wanted, user, key, signature, retry_of
     db.add(run)
     db.flush()
     queues = {"web": "browser", "visual": "browser", "api": "api", "load": "load"}
-    group = settings().targets[release.target].resource_group
+    target = targets_for(state(db)).get(release.target)
+    if not target:
+        raise HTTPException(422, "测试环境已停用")
     for index, case in enumerate(case for case in cases if case.id in wanted):
         job = Job(
             release_id=release.id,
@@ -405,9 +413,13 @@ def enqueue_run(db, release, plan, cases, wanted, user, key, signature, retry_of
             idempotency_key=key if index == 0 else uid(),
             request_hash=signature,
             case_id=case.id,
-            resource_group=group,
+            resource_group=target.resource_group,
             queue=queues.get(case.kind, "manual"),
-            payload={"case": case.model_dump(mode="json"), "needs": case.depends_on},
+            payload={
+                "case": case.model_dump(mode="json"),
+                "needs": case.depends_on,
+                "target": target.model_dump(mode="json"),
+            },
         )
         db.add(job)
         if case.pending_reason or case.kind == "manual":
@@ -443,7 +455,7 @@ def create_run(
             if plan.release_id != release_id or not plan.reviewed_at:
                 raise HTTPException(409, "请先确认本版本的测试计划")
             draft = PlanDraft.model_validate(plan.draft)
-            ensure_plan(draft, release)
+            ensure_plan(db, draft, release)
             if request.retry_of:
                 original = require(db, Run, request.retry_of)
                 original_release = db.get(Release, original.release_id)
@@ -530,7 +542,7 @@ def retest(
                 summary=f"复测 {original_release.version} 的失败用例",
                 cases=[case for case in cases if case.id in wanted],
             )
-            ensure_plan(draft, release)
+            ensure_plan(db, draft, release)
             plan = Plan(
                 release_id=release.id,
                 author=user.id,

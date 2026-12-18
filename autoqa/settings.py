@@ -20,7 +20,7 @@ def origin(url: str) -> str:
 
 
 class Target(BaseModel):
-    label: str
+    label: str = Field(min_length=1, max_length=200)
     base_url: str
     resource_group: str = Field(min_length=1, max_length=100)
     extra_browser_origins: list[str] = Field(default_factory=list)
@@ -30,6 +30,8 @@ class Target(BaseModel):
     @model_validator(mode="after")
     def validate_urls(self) -> Self:
         for url in [self.base_url, *self.extra_browser_origins]:
+            if any(c in url for c in "?#\\") or any(ord(c) <= 32 for c in url):
+                raise ValueError("测试环境地址不能包含查询、锚点或空格")
             origin(url)
             if urlsplit(url).path not in {"", "/"} or urlsplit(url).query or urlsplit(url).fragment:
                 raise ValueError("测试环境地址必须为源地址，不包含路径、查询参数或锚点")
@@ -53,6 +55,7 @@ class Settings(BaseSettings):
     model_base_url: str = ""
     model_api_key: SecretStr = SecretStr("")
     model_name: str = ""
+    config_key: SecretStr = SecretStr("")
 
     @model_validator(mode="after")
     def validate_storage(self) -> Self:

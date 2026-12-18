@@ -13,7 +13,7 @@ from PIL import Image
 from autoqa import planner, runners
 from autoqa.api import app
 from autoqa.auth import password_hash
-from autoqa.db import Base, Job, User, engine, transaction
+from autoqa.db import Base, Job, RuntimeConfig, User, engine, transaction
 from autoqa.jobs import execute
 from autoqa.schemas import Case, PlanDraft, ReleaseInput
 from autoqa.settings import settings
@@ -89,6 +89,8 @@ def client():
     Base.metadata.create_all(engine)
     username = uuid4().hex
     with transaction() as db:
+        if not db.get(RuntimeConfig, 1):
+            db.add(RuntimeConfig(id=1, revision=0))
         db.add(User(username=username, password_hash=password_hash("local-test-account")))
     client = TestClient(app)
     assert client.post(
@@ -258,3 +260,61 @@ def test_locust_metrics(target):
     result = runners.performance_test(case, target).result
     assert result.outcome == "passed", result
     assert result.metrics["requests"] > 0
+
+
+def test_admin_settings_update_is_private_and_changes_are_visible(client, monkeypatch):
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from sqlalchemy import select
+
+    from autoqa.runtime_config import model_key_for, secret_values
+
+    assert client.get("/api/settings").status_code == 403
+    user_id = client.get("/api/me").json()["id"]
+    with transaction() as db:
+        db.get(User, user_id).is_admin = True
+    monkeypatch.setattr(settings(), "config_key", SecretStr(Fernet.generate_key().decode()))
+    initial = client.get("/api/settings").json()
+    assert initial["revision"] == 0
+    changes = {
+        "revision": 0,
+        "model": {"base_url": "https://model.example/v1", "name": "test"},
+        "model_key": "synthetic-model-token",
+        "secrets": {"QA_PASSWORD": "synthetic-test-password"},
+        "targets": {
+            "new-qa": {
+                "label": "QA",
+                "base_url": "https://qa.example",
+                "resource_group": "testing",
+                "secret_names": ["QA_PASSWORD"],
+            }
+        },
+    }
+    try:
+        malformed = {**changes, "unknown": "field"}
+        rejected = client.post("/api/settings", json=malformed)
+        assert rejected.status_code == 422
+        assert "synthetic-" not in rejected.text
+        saved = client.post("/api/settings", json=changes)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["revision"] == 1 and saved.json()["model_key_configured"]
+        assert "synthetic-" not in saved.text
+        with transaction() as db:
+            stored = db.scalar(select(RuntimeConfig))
+            assert "synthetic-" not in json.dumps(stored.payload)
+            assert model_key_for(stored) == "synthetic-model-token"
+            assert secret_values(stored, {"QA_PASSWORD"}) == {"QA_PASSWORD": "synthetic-test-password"}
+        assert client.get("/api/targets").json()[0]["id"] == "new-qa"
+        assert client.post("/api/settings", json=changes).status_code == 409
+        moved = {
+            **changes,
+            "revision": 1,
+            "model": {"base_url": "https://other.example/v1", "name": "test"},
+        }
+        moved.pop("model_key")
+        assert client.post("/api/settings", json=moved).status_code == 422
+    finally:
+        with transaction() as db:
+            row = db.get(RuntimeConfig, 1)
+            row.revision = 0
+            row.payload = None
